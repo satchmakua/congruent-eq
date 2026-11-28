@@ -109,3 +109,40 @@ Stated plainly in the README as current limitations — roadmap, not failure:
 - Full Python language semantics (only a typed subset is supported)
 
 The discipline of saying "no" here is what makes a "yes" verdict trustworthy.
+
+---
+
+## Real use (added 2026-11-28)
+
+From here on, Congruent gets put to work on real workloads before it gets new features. A
+milestone in this section is done when three things hold. The tool runs on a real workload
+on a schedule, not in a demo script. Nothing load-bearing is mocked: recorded fixtures are
+fine only when a live run made them and can remake them. And a result from that use is
+published here. It's part of one plan across my tools. Shared plumbing comes first: gatecheck
+on httpx with a public API, `kinescope.patch()`, whole applications as gatecheck targets, and
+probability and command graders. Then Sooth, my forecasting bot, and Countercheck, my
+store-chatbot checker, become the first hosts.
+
+- [ ] **R1 — Measure the TRACTOR corpus.** Scan every C function in DARPA's TRACTOR public
+  test corpus (MIT license) for the features it uses, and count how many come within reach
+  after each widening step below. Its counts set the order of R2.
+  **Test:** every function is listed, or marked unparseable with a reason.
+- [ ] **R2 — Widen the C front end.** Typed integers with C's promotions and casts, bitwise
+  operators, buffers, `while`/`do`, and inlined same-file calls, each checked against clang
+  with UBSan and ASan on random and boundary inputs. C undefined behavior is outside the
+  claim and reported as its own finding.
+  **Test:** zero disagreements with clang at 1,000 inputs per in-reach function.
+- [ ] **R3 — A Rust front end and the cross-language check.**
+  `congruent original.c:f candidate.rs:f --map f.map.toml`, with Rust judged by debug-build
+  rules (overflow on a plain operator panics).
+  **Test:** a gallery of six C/Rust pairs, three proven and three classic translation bugs
+  each caught with an input.
+- [ ] **R4 — First public result.** Check every TRACTOR case that ships a reference Rust
+  translation, function by function, and publish each function's verdict. Every
+  counterexample is confirmed with the real compilers first.
+- [ ] **R5 — In-process API for merge gates.** A stable call for checking two versions of a
+  function, reporting "out of subset" honestly. In my own Python repos only 6 of about 6,000
+  functions fit the current subset, so a gate built on Congruent must say how often it
+  couldn't check anything. Witan's merge queue is the first user.
+- [ ] **R6 — The refinement loop on Kinescope.** `refine.py`'s recorded rewriter moves onto
+  Kinescope bundles.
