@@ -17,12 +17,22 @@ import sys
 from pathlib import Path
 
 from congruent.equiv import Status, check
-from congruent.ir import UnsupportedConstruct, parse_condition, parse_function
+from congruent.ir import Function, UnsupportedConstruct, parse_condition, parse_function
 from congruent.report import format_verdict
 
 
 def _parse_spec(spec: str) -> tuple[str, str]:
-    """Split a ``path/to/file.py:function`` spec into (path, function name)."""
+    """Split a ``path/to/file.py:function`` spec into (path, function name).
+
+    Args:
+        spec: The spec.
+
+    Returns:
+        The path and the function's name.
+
+    Raises:
+        argparse.ArgumentTypeError: If the spec has no ``:function`` part.
+    """
     path, sep, func = spec.rpartition(":")
     # rpartition on Windows: keep drive letters intact (only split the last ':').
     if not sep or not path or not func:
@@ -33,6 +43,11 @@ def _parse_spec(spec: str) -> tuple[str, str]:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """Build the ``congruent`` command line: the two specs, the bound, the width and the options.
+
+    Returns:
+        The parser.
+    """
     parser = argparse.ArgumentParser(
         prog="congruent",
         description="Prove behavioral equivalence of two functions within bounds, "
@@ -69,8 +84,16 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _parse_file(path: str, name: str):
-    """Parse a function from a file, picking the front end by extension (.c = C)."""
+def _parse_file(path: str, name: str) -> Function:
+    """Parse a function from a file, picking the front end by extension (.c = C).
+
+    Args:
+        path: The source file.
+        name: The function to parse.
+
+    Returns:
+        The function's IR.
+    """
     source = Path(path).read_text(encoding="utf-8")
     if path.endswith(".c"):
         from congruent.cfront import parse_c_function
@@ -83,6 +106,14 @@ def main(argv: list[str] | None = None) -> int:
     # counterexample can decode to *any* code point (see solver._decode_seq), so
     # without this a perfectly good verdict dies with UnicodeEncodeError instead
     # of being printed.
+    """Check two functions for equivalence and print the verdict.
+
+    Args:
+        argv: The arguments; None for `sys.argv`.
+
+    Returns:
+        The exit status: 0 for EQUIVALENT, nonzero otherwise.
+    """
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")

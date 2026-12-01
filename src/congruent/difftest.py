@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import itertools
 import random
+from collections.abc import Iterable
 
 from congruent import ir
 from congruent.equiv import Counterexample
@@ -24,7 +25,15 @@ from congruent.ir import Function
 # --- fixed-width integer model --------------------------------------------
 
 def _wrap(value: int, width: int) -> int:
-    """Reduce `value` to a signed `width`-bit two's-complement integer."""
+    """Reduce `value` to a signed `width`-bit two's-complement integer.
+
+    Args:
+        value: The integer.
+        width: The bit width.
+
+    Returns:
+        The wrapped value.
+    """
     mask = (1 << width) - 1
     value &= mask
     if value >> (width - 1):
@@ -69,8 +78,19 @@ def _truth(value: object) -> bool:
 
 def _as_int(value: object) -> int:
     """Require an int where Python requires one (index, unary minus, range bound).
+
     A str/list here is a Python TypeError — do NOT `int()`-coerce it (`int('5')`
-    would succeed and fabricate a divergence where real Python raises)."""
+    would succeed and fabricate a divergence where real Python raises).
+
+    Args:
+        value: The value.
+
+    Returns:
+        The value, as an int.
+
+    Raises:
+        TypeError: If it isn't an int (a bool counts as one, as in Python).
+    """
     if isinstance(value, int):  # bool is an int, and is valid in these positions
         return int(value)
     raise TypeError(f"expected an integer, got {type(value).__name__}")
@@ -97,7 +117,16 @@ def _eval_function(fn: Function, args: list[object], width: int, bound: int) -> 
 def _preconditions_hold(
     functions: tuple[Function, ...], values: list[object], ctx: _Ctx
 ) -> bool:
-    """True if every function's preconditions hold for `values`."""
+    """True if every function's preconditions hold for `values`.
+
+    Args:
+        functions: The functions whose preconditions apply.
+        values: The inputs, in parameter order.
+        ctx: The run's settings.
+
+    Returns:
+        Whether they all hold.
+    """
     for fn in functions:
         env = _bind_params(fn, values, ctx.width)
         for pc in fn.preconditions:
@@ -158,9 +187,20 @@ def _exec_stmt(stmt: ir.Stmt, env: dict[str, object], ctx: _Ctx) -> None:
     raise AssertionError(f"unhandled statement node: {stmt!r}")
 
 
-def _run_loop(values, stmt, env: dict[str, object], ctx: _Ctx) -> None:
-    """Run a loop body over `values`, honoring `break`/`continue`. `_Return`
-    propagates out to the function level; `_OutOfBound` propagates to be skipped."""
+def _run_loop(
+    values: Iterable[object], stmt: ir.For | ir.ForEach, env: dict[str, object], ctx: _Ctx
+) -> None:
+    """Run a loop body over `values`, honoring `break`/`continue`.
+
+    `_Return` propagates out to the function level; `_OutOfBound` propagates to be
+    skipped.
+
+    Args:
+        values: The loop variable's successive values.
+        stmt: The loop.
+        env: The variables in scope; updated in place.
+        ctx: The run's settings.
+    """
     for value in values:
         env[stmt.var] = value
         try:
@@ -251,9 +291,22 @@ def _eval(node: ir.Expr, env: dict[str, object], ctx: _Ctx) -> object:
 
 
 def _eval_int_nowrap(node: ir.Expr, env: dict[str, object], ctx: _Ctx) -> int:
-    """Evaluate an integer loop-bound expression WITHOUT fixed-width wrapping, so a
-    bound that overflows the width (e.g. `n + 1` at n == imax) is detected as out of
-    range rather than silently wrapping into a small or empty range."""
+    """Evaluate an integer loop-bound expression WITHOUT fixed-width wrapping.
+
+    That way a bound that overflows the width (e.g. `n + 1` at n == imax) is detected as
+    out of range rather than silently wrapping into a small or empty range.
+
+    Args:
+        node: The expression.
+        env: The variables in scope.
+        ctx: The run's settings.
+
+    Returns:
+        Its value.
+
+    Raises:
+        ZeroDivisionError: If it divides by zero.
+    """
     if isinstance(node, ir.Const):
         return int(node.value)  # type: ignore[arg-type]
     if isinstance(node, ir.UnaryOp) and node.op == "-":
@@ -292,7 +345,15 @@ def _apply_binop(op: str, a: int, b: int) -> int:
 
 
 def _trunc_div(a: int, b: int) -> int:
-    """Integer division truncating toward zero (C semantics)."""
+    """Integer division truncating toward zero (C semantics).
+
+    Args:
+        a: The dividend.
+        b: The divisor.
+
+    Returns:
+        The quotient.
+    """
     quotient = abs(a) // abs(b)
     return quotient if (a < 0) == (b < 0) else -quotient
 
@@ -374,6 +435,18 @@ def find_counterexample(
     (callers ensure the two signatures' types match). Returns a `Counterexample`
     on the first disagreement, else `None`. `None` means "no disagreement found
     by sampling" — NOT a proof of equivalence.
+
+    Args:
+        original: The original function.
+        candidate: The rewrite.
+        bound: The loop and sequence-length bound.
+        int_width: The integer width, in bits.
+        trials: How many random inputs to try after the boundary values.
+        seed: The random seed.
+        boundary_cap: The most boundary-value combinations to try.
+
+    Returns:
+        The first counterexample found, or None.
     """
     types = [p.type_name for p in original.params]
     rng = random.Random(seed)

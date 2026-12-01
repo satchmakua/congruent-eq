@@ -20,6 +20,12 @@ def cvc5_decide(constraints: list[z3.BoolRef]) -> str | None:
 
     Returns `None` if CVC5 is not installed. The query is round-tripped through
     SMT-LIB2 so CVC5 sees exactly what Z3 saw.
+
+    Args:
+        constraints: The constraints, as Z3 saw them.
+
+    Returns:
+        CVC5's answer, or None without CVC5.
     """
     try:
         import cvc5

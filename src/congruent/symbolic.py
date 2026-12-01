@@ -37,14 +37,16 @@ inside a loop, a variable possibly-undefined after an `if`) raises
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import z3
 
 from congruent import ir
 from congruent.ir import Function
 
-_Env = dict  # name -> (z3.ExprRef | SymList)
+_Env = dict[str, Any]  # name -> (z3.ExprRef | SymList), or _UNDEFINED
 _TRUE = z3.BoolVal(True)
 _UNDEFINED = object()  # a name that is bound but has no sound value (e.g. a loop
 #                        variable after the loop); reading it declines to UNKNOWN.
@@ -61,6 +63,12 @@ class SymList:
     `kind` is "int" for `list[int]` (indexing/iteration yields an int) or "char"
     for `str` (a character is itself a length-1 string, so indexing/iteration
     yields a 1-char `SymList`). The element array holds code points either way.
+
+    Attributes:
+        arr: The elements.
+        length: The length, a bitvector; 0 <= length <= cap at the query.
+        cap: How many array slots are meaningful.
+        kind: "int" or "char".
     """
 
     arr: z3.ArrayRef
@@ -71,7 +79,15 @@ class SymList:
 
 @dataclass
 class Summary:
-    """The symbolic result of one function."""
+    """The symbolic result of one function.
+
+    Attributes:
+        output: What it returns.
+        error: The condition under which it raises at runtime.
+        fell_off: The condition under which it returns None by reaching its end.
+        assumptions: The in-bound conditions its loops add.
+        unrolled: Whether any loop was unrolled, which makes the verdict bounded.
+    """
 
     output: z3.ExprRef
     error: z3.BoolRef              # condition under which the function raises at runtime
@@ -94,14 +110,25 @@ class _Ctx:
 
 def make_inputs(
     params: list[ir.Param], int_width: int, bound: int
-) -> tuple[list, list[z3.BoolRef]]:
+) -> tuple[list[Any], list[z3.BoolRef]]:
     """Create fresh shared inputs plus well-formedness constraints.
 
     Returns (values, constraints). A scalar param yields a Z3 symbol; a
     `list[int]` yields a `SymList` plus a constraint bounding its length to
     `[0, bound]` (the bounded-array domain).
+
+    Args:
+        params: The parameters.
+        int_width: The integer width, in bits.
+        bound: The sequence-length bound.
+
+    Returns:
+        The inputs, and their constraints.
+
+    Raises:
+        UnsupportedForProof: If a parameter's type isn't modeled.
     """
-    values: list = []
+    values: list[Any] = []
     constraints: list[z3.BoolRef] = []
     zero = z3.BitVecVal(0, int_width)
     cap = z3.BitVecVal(bound, int_width)
@@ -133,13 +160,22 @@ def make_inputs(
 
 
 def lower_preconditions(
-    function: Function, input_symbols: list, int_width: int, bound: int
+    function: Function, input_symbols: list[Any], int_width: int, bound: int
 ) -> list[z3.BoolRef]:
     """Lower a function's `assume(...)` preconditions to Z3 domain constraints.
 
     An input where evaluating a precondition would itself raise (e.g.
     `assume(100 // x < 0)` at x == 0) is out of domain, exactly as difftest
     excludes it — so the constraints also require that no precondition errors.
+
+    Args:
+        function: The function.
+        input_symbols: The inputs, in parameter order.
+        int_width: The integer width, in bits.
+        bound: The loop and sequence-length bound.
+
+    Returns:
+        The constraints.
     """
     env: _Env = {p.name: sym for p, sym in zip(function.params, input_symbols)}
     ctx = _Ctx(int_width, bound)
@@ -149,11 +185,23 @@ def lower_preconditions(
     return constraints
 
 
-def precondition_error(function: Function, input_symbols: list, int_width: int, bound: int) -> z3.BoolRef:
-    """The condition under which evaluating this function's precondition ARGUMENTS
-    raises (e.g. `assume(xs[0] > 0)` on an empty list). A *candidate*'s precondition
-    does not narrow the domain, but Python still evaluates its argument — a raise there
-    is real behavior (a divergence), so the caller folds this into the candidate's error.
+def precondition_error(
+    function: Function, input_symbols: list[Any], int_width: int, bound: int
+) -> z3.BoolRef:
+    """The condition under which evaluating a function's precondition ARGUMENTS raises.
+
+    For example `assume(xs[0] > 0)` on an empty list. A *candidate*'s precondition does
+    not narrow the domain, but Python still evaluates its argument — a raise there is
+    real behavior (a divergence), so the caller folds this into the candidate's error.
+
+    Args:
+        function: The function.
+        input_symbols: The inputs, in parameter order.
+        int_width: The integer width, in bits.
+        bound: The loop and sequence-length bound.
+
+    Returns:
+        The condition.
     """
     env: _Env = {p.name: sym for p, sym in zip(function.params, input_symbols)}
     ctx = _Ctx(int_width, bound)
@@ -163,9 +211,19 @@ def precondition_error(function: Function, input_symbols: list, int_width: int, 
 
 
 def summarize(
-    function: Function, input_symbols: list, int_width: int, bound: int
+    function: Function, input_symbols: list[Any], int_width: int, bound: int
 ) -> Summary:
-    """Lower `function` to a `Summary` over the (positionally bound) inputs."""
+    """Lower `function` to a `Summary` over the (positionally bound) inputs.
+
+    Args:
+        function: The function.
+        input_symbols: The inputs, in parameter order.
+        int_width: The integer width, in bits.
+        bound: The loop and sequence-length bound.
+
+    Returns:
+        The summary.
+    """
     env: _Env = {p.name: sym for p, sym in zip(function.params, input_symbols)}
     ctx = _Ctx(int_width, bound)
     ctx.ret_kind = _ret_kind(function.return_type)
@@ -189,7 +247,16 @@ def summarize(
 # function-level; `broken`/`continued` refer to the nearest enclosing loop, which
 # resets `continued` each iteration and consumes `broken` to stop iterating.
 
-def _exec_seq(stmts, env: _Env, ctx: _Ctx, pc, returned, retval, broken, continued):
+def _exec_seq(
+    stmts: Sequence[ir.Stmt],
+    env: _Env,
+    ctx: _Ctx,
+    pc: z3.BoolRef,
+    returned: z3.BoolRef,
+    retval: Any,
+    broken: z3.BoolRef,
+    continued: z3.BoolRef,
+) -> tuple[_Env, z3.BoolRef, Any, z3.BoolRef, z3.BoolRef]:
     cur = dict(env)
     for stmt in stmts:
         live = z3.And(pc, z3.Not(returned), z3.Not(broken), z3.Not(continued))
@@ -245,7 +312,17 @@ def _exec_seq(stmts, env: _Env, ctx: _Ctx, pc, returned, retval, broken, continu
 # and a fresh `continued` per iteration. `return` still propagates out via
 # `returned`. The body runs only where guard ∧ ¬returned ∧ ¬broken holds.
 
-def _run_iterations(loop, cur, ctx, pc, returned, retval, idx_of, guard_of, iterations=None):
+def _run_iterations(
+    loop: ir.For | ir.ForEach,
+    cur: _Env,
+    ctx: _Ctx,
+    pc: z3.BoolRef,
+    returned: z3.BoolRef,
+    retval: Any,
+    idx_of: Callable[[int], Any],
+    guard_of: Callable[[int], z3.BoolRef],
+    iterations: int | None = None,
+) -> tuple[_Env, z3.BoolRef, Any]:
     written = _require_initialized(loop, cur)
     broken = z3.BoolVal(False)
     cur = dict(cur)
@@ -272,12 +349,27 @@ def _run_iterations(loop, cur, ctx, pc, returned, retval, idx_of, guard_of, iter
     return cur, returned, retval
 
 
-def _bound_wide(node, env: _Env, ctx: _Ctx, pc, wide: int):
-    """Evaluate an integer loop-bound expression in a WIDE bitvector so it yields the
-    real (un-wrapped) value. This lets the trip count and loop-variable range be judged
-    against the true bounds — e.g. `range(a, a+1)` at a==imax really runs one iteration
-    (a+1 is imax+1, a valid exclusive bound), while `range(n+1)` at n==imax really has
-    an enormous trip count and is out of scope."""
+def _bound_wide(node: ir.Expr, env: _Env, ctx: _Ctx, pc: z3.BoolRef, wide: int) -> z3.ExprRef:
+    """Evaluate an integer loop-bound expression in a WIDE bitvector, un-wrapped.
+
+    This lets the trip count and loop-variable range be judged against the true bounds
+    — e.g. `range(a, a+1)` at a==imax really runs one iteration (a+1 is imax+1, a valid
+    exclusive bound), while `range(n+1)` at n==imax really has an enormous trip count
+    and is out of scope.
+
+    Args:
+        node: The expression.
+        env: The variables in scope.
+        ctx: The run's settings.
+        pc: The path condition.
+        wide: The wide bit width.
+
+    Returns:
+        The value, as a wide bitvector.
+
+    Raises:
+        UnsupportedForProof: If the expression isn't one a bound may use.
+    """
     w = ctx.w
     if isinstance(node, ir.Const):
         return z3.BitVecVal(node.value, wide)
@@ -303,7 +395,9 @@ def _bound_wide(node, env: _Env, ctx: _Ctx, pc, wide: int):
     return z3.SignExt(wide - w, _as_bv(_eval(node, env, ctx, pc), w))
 
 
-def _unroll_for(loop: ir.For, env: _Env, ctx: _Ctx, pc, returned, retval):
+def _unroll_for(
+    loop: ir.For, env: _Env, ctx: _Ctx, pc: z3.BoolRef, returned: z3.BoolRef, retval: Any
+) -> tuple[_Env, z3.BoolRef, Any]:
     ctx.unrolled = True
     w = ctx.w
     wide = 2 * w + 32  # wide enough that realistic bounds don't wrap
@@ -330,7 +424,9 @@ def _unroll_for(loop: ir.For, env: _Env, ctx: _Ctx, pc, returned, retval):
     return cur, returned, retval
 
 
-def _unroll_foreach(loop: ir.ForEach, env: _Env, ctx: _Ctx, pc, returned, retval):
+def _unroll_foreach(
+    loop: ir.ForEach, env: _Env, ctx: _Ctx, pc: z3.BoolRef, returned: z3.BoolRef, retval: Any
+) -> tuple[_Env, z3.BoolRef, Any]:
     ctx.unrolled = True
     seq = _eval(loop.iterable, env, ctx, pc)
     if not isinstance(seq, SymList):
@@ -341,7 +437,7 @@ def _unroll_foreach(loop: ir.ForEach, env: _Env, ctx: _Ctx, pc, returned, retval
     # xs + xs or xs + [1]). Because length <= cap holds by construction, iterating
     # `cap` times with the `k < length` guard covers every real element — no tail
     # is dropped and no in-scope input is excluded.
-    def element(k: int):
+    def element(k: int) -> Any:
         idx = z3.BitVecVal(k, ctx.w)
         return _char_at(seq, idx, ctx.w) if seq.kind == "char" else z3.Select(seq.arr, idx)
 
@@ -353,9 +449,21 @@ def _unroll_foreach(loop: ir.ForEach, env: _Env, ctx: _Ctx, pc, returned, retval
     )
 
 
-def _require_initialized(loop, env: _Env) -> set[str]:
-    """Variables written in a loop must be initialized before it (so every merge
-    has a well-defined 'iteration skipped' value). Returns the written names."""
+def _require_initialized(loop: ir.For | ir.ForEach, env: _Env) -> set[str]:
+    """Variables written in a loop must be initialized before it.
+
+    That way every merge has a well-defined 'iteration skipped' value.
+
+    Args:
+        loop: The loop.
+        env: The variables in scope before it.
+
+    Returns:
+        The written names.
+
+    Raises:
+        UnsupportedForProof: If a written variable isn't initialized.
+    """
     written = _assigned_names(loop.body) - {loop.var}
     missing = written - set(env)
     if missing:
@@ -365,8 +473,15 @@ def _require_initialized(loop, env: _Env) -> set[str]:
     return written
 
 
-def _assigned_names(stmts) -> set[str]:
-    """Accumulator variables written in a block (loop variables excluded)."""
+def _assigned_names(stmts: Sequence[ir.Stmt]) -> set[str]:
+    """Accumulator variables written in a block (loop variables excluded).
+
+    Args:
+        stmts: The block.
+
+    Returns:
+        The names.
+    """
     names: set[str] = set()
     for stmt in stmts:
         if isinstance(stmt, ir.Assign):
@@ -378,9 +493,18 @@ def _assigned_names(stmts) -> set[str]:
     return names
 
 
-def _touched_names(stmts) -> set[str]:
-    """Names whose binding a block may change, including loop variables (which
-    become undefined after their loop). Used to propagate that through if-merges."""
+def _touched_names(stmts: Sequence[ir.Stmt]) -> set[str]:
+    """Names whose binding a block may change, including loop variables.
+
+    Loop variables become undefined after their loop; this is used to propagate that
+    through if-merges.
+
+    Args:
+        stmts: The block.
+
+    Returns:
+        The names.
+    """
     names = _assigned_names(stmts)
     for stmt in stmts:
         if isinstance(stmt, (ir.For, ir.ForEach)):
@@ -390,9 +514,18 @@ def _touched_names(stmts) -> set[str]:
     return names
 
 
-def _loop_vars(stmts) -> set[str]:
-    """Every loop variable bound anywhere in a block (recursively). All of these are
-    out of scope once an enclosing loop finishes, so a later read must decline."""
+def _loop_vars(stmts: Sequence[ir.Stmt]) -> set[str]:
+    """Every loop variable bound anywhere in a block (recursively).
+
+    All of these are out of scope once an enclosing loop finishes, so a later read must
+    decline.
+
+    Args:
+        stmts: The block.
+
+    Returns:
+        The names.
+    """
     names: set[str] = set()
     for stmt in stmts:
         if isinstance(stmt, (ir.For, ir.ForEach)):
@@ -575,7 +708,15 @@ def _eval_compare(node: ir.Compare, env: _Env, ctx: _Ctx, pc: z3.BoolRef) -> z3.
 # divisor is unused because the guarded error term rules that input out.
 
 def _floordiv(a: z3.ExprRef, b: z3.ExprRef) -> z3.ExprRef:
-    """Floor division matching Python `//`."""
+    """Floor division matching Python `//`.
+
+    Args:
+        a: The dividend.
+        b: The divisor.
+
+    Returns:
+        The quotient.
+    """
     q = a / b  # z3: signed division, truncates toward zero
     r = a - q * b
     zero = z3.BitVecVal(0, a.size())
@@ -585,13 +726,21 @@ def _floordiv(a: z3.ExprRef, b: z3.ExprRef) -> z3.ExprRef:
 
 
 def _floormod(a: z3.ExprRef, b: z3.ExprRef) -> z3.ExprRef:
-    """Modulo matching Python `%` (result takes the sign of the divisor)."""
+    """Modulo matching Python `%` (result takes the sign of the divisor).
+
+    Args:
+        a: The dividend.
+        b: The divisor.
+
+    Returns:
+        The remainder.
+    """
     return a - _floordiv(a, b) * b
 
 
 # --- sort coercions / merging ----------------------------------------------
 
-def _as_bool(e) -> z3.ExprRef:
+def _as_bool(e: Any) -> z3.ExprRef:
     if e is _UNDEFINED:
         raise UnsupportedForProof("value is not modeled (mixed-type or out-of-scope)")
     if isinstance(e, SymList):
@@ -601,7 +750,7 @@ def _as_bool(e) -> z3.ExprRef:
     return e != z3.BitVecVal(0, e.size())
 
 
-def _as_bv(e, w: int) -> z3.ExprRef:
+def _as_bv(e: Any, w: int) -> z3.ExprRef:
     if e is _UNDEFINED:
         raise UnsupportedForProof("value is not modeled (mixed-type or out-of-scope)")
     if isinstance(e, SymList):
@@ -613,7 +762,7 @@ def _as_bv(e, w: int) -> z3.ExprRef:
     return z3.If(e, z3.BitVecVal(1, w), z3.BitVecVal(0, w))
 
 
-def _merge(cond: z3.ExprRef, then_val, else_val, w: int):
+def _merge(cond: z3.ExprRef, then_val: Any, else_val: Any, w: int) -> Any:
     if then_val is _UNDEFINED or else_val is _UNDEFINED:
         return _UNDEFINED  # undefined on either path -> undefined (declines on read)
     then_seq, else_seq = isinstance(then_val, SymList), isinstance(else_val, SymList)
@@ -642,7 +791,7 @@ def _empty_seq(width: int, kind: str) -> SymList:
     return SymList(arr, z3.BitVecVal(0, width), cap=0, kind=kind)
 
 
-def _build_seq(elements, width: int, kind: str) -> SymList:
+def _build_seq(elements: Sequence[Any], width: int, kind: str) -> SymList:
     arr = z3.K(z3.BitVecSort(width), z3.BitVecVal(0, width))
     for i, element in enumerate(elements):
         if isinstance(element, SymList):
@@ -652,17 +801,35 @@ def _build_seq(elements, width: int, kind: str) -> SymList:
 
 
 def _char_at(seq: SymList, idx: z3.ExprRef, width: int) -> SymList:
-    """A single character of a string: a length-1 `str` value."""
+    """A single character of a string: a length-1 `str` value.
+
+    Args:
+        seq: The string.
+        idx: The index.
+        width: The integer width, in bits.
+
+    Returns:
+        The character, as a string.
+    """
     arr = z3.Store(z3.K(z3.BitVecSort(width), z3.BitVecVal(0, width)), z3.BitVecVal(0, width),
                    z3.Select(seq.arr, idx))
     return SymList(arr, z3.BitVecVal(1, width), cap=1, kind="char")
 
 
 def _seq_cap_ceiling(ctx: _Ctx) -> int:
-    """Absolute slot ceiling for a computed sequence. A concat/append whose static
-    max length would exceed this *declines* (UnsupportedForProof -> UNKNOWN) rather
-    than blow up the solver. It only bites pathological growth (e.g. doubling a list
-    inside a loop); realistic concat chains and appends stay far below."""
+    """Absolute slot ceiling for a computed sequence.
+
+    A concat/append whose static max length would exceed this *declines*
+    (UnsupportedForProof -> UNKNOWN) rather than blow up the solver. It only bites
+    pathological growth (e.g. doubling a list inside a loop); realistic concat chains
+    and appends stay far below.
+
+    Args:
+        ctx: The run's settings.
+
+    Returns:
+        The ceiling.
+    """
     return max(64, 8 * ctx.bound)
 
 
@@ -672,7 +839,18 @@ def _checked_cap(cap: int, ctx: _Ctx) -> int:
     Crucially this is the *exact* compositional max (sum of operand caps), never a
     fixed multiple of `bound`: `length <= cap` then holds by construction, so the
     capacity never has to be imposed as an assumption that could silently drop an
-    in-scope input from the query."""
+    in-scope input from the query.
+
+    Args:
+        cap: The computed capacity.
+        ctx: The run's settings.
+
+    Returns:
+        The capacity.
+
+    Raises:
+        UnsupportedForProof: If it exceeds the ceiling.
+    """
     if cap > _seq_cap_ceiling(ctx):
         raise UnsupportedForProof(
             f"computed sequence may reach length {cap}, over the {_seq_cap_ceiling(ctx)}-slot cap"
@@ -681,7 +859,16 @@ def _checked_cap(cap: int, ctx: _Ctx) -> int:
 
 
 def _seq_eq(a: SymList, b: SymList, ctx: _Ctx) -> z3.BoolRef:
-    """Sequence equality: same length and equal elements over the larger capacity."""
+    """Sequence equality: same length and equal elements over the larger capacity.
+
+    Args:
+        a: One sequence.
+        b: The other.
+        ctx: The run's settings.
+
+    Returns:
+        The condition.
+    """
     same_elems = z3.And(
         [
             z3.Implies(
@@ -694,8 +881,20 @@ def _seq_eq(a: SymList, b: SymList, ctx: _Ctx) -> z3.BoolRef:
     return z3.And(a.length == b.length, same_elems)
 
 
-def _append(a: SymList, elements, ctx: _Ctx) -> SymList:
-    """`a + [e0, e1, ...]` — store each element at the running tail (cheap)."""
+def _append(a: SymList, elements: Sequence[Any], ctx: _Ctx) -> SymList:
+    """`a + [e0, e1, ...]` — store each element at the running tail (cheap).
+
+    Args:
+        a: The sequence.
+        elements: The elements to add.
+        ctx: The run's settings.
+
+    Returns:
+        The longer sequence.
+
+    Raises:
+        UnsupportedForProof: If the result's capacity exceeds the ceiling.
+    """
     cap = _checked_cap(a.cap + len(elements), ctx)
     arr, length = a.arr, a.length
     for element in elements:
@@ -707,10 +906,21 @@ def _append(a: SymList, elements, ctx: _Ctx) -> SymList:
 
 
 def _concat(a: SymList, b: SymList, ctx: _Ctx) -> SymList:
-    """General sequence concatenation. Materializes exactly `a.cap + b.cap` slots —
-    the sequence's own static max length — so every populated slot is correct and
-    `length = a.length + b.length <= a.cap + b.cap` holds by construction, with no
-    capacity assumption that could exclude an in-scope input."""
+    """General sequence concatenation.
+
+    It materializes exactly `a.cap + b.cap` slots — the sequence's own static max
+    length — so every populated slot is correct and `length = a.length + b.length <=
+    a.cap + b.cap` holds by construction, with no capacity assumption that could exclude
+    an in-scope input.
+
+    Args:
+        a: The first sequence.
+        b: The second.
+        ctx: The run's settings.
+
+    Returns:
+        The concatenation.
+    """
     cap = _checked_cap(a.cap + b.cap, ctx)
     arr = z3.K(z3.BitVecSort(ctx.w), z3.BitVecVal(0, ctx.w))
     length = a.length + b.length
@@ -733,7 +943,7 @@ def _ret_kind(return_type: str) -> str:
     return "int"
 
 
-def _empty_retval(ret_kind: str, width: int):
+def _empty_retval(ret_kind: str, width: int) -> Any:
     if ret_kind == "bool":
         return z3.BoolVal(False)
     if ret_kind == "list":
@@ -743,7 +953,7 @@ def _empty_retval(ret_kind: str, width: int):
     return z3.BitVecVal(0, width)
 
 
-def _coerce_return(raw, ctx: _Ctx):
+def _coerce_return(raw: Any, ctx: _Ctx) -> Any:
     if raw is _UNDEFINED:
         raise UnsupportedForProof("return value is not modeled (mixed-type or out-of-scope)")
     if ctx.ret_kind in ("list", "str"):

@@ -40,17 +40,35 @@ class UnsupportedConstruct(Exception):
 
 @dataclass(frozen=True)
 class Name:
+    """A variable read.
+
+    Attributes:
+        id: The variable's name.
+    """
     id: str
 
 
 @dataclass(frozen=True)
 class Const:
+    """An integer or boolean literal.
+
+    Attributes:
+        value: The value.
+        type_name: "int" or "bool".
+    """
     value: int | bool
     type_name: str  # "int" | "bool"
 
 
 @dataclass(frozen=True)
 class BinOp:
+    """A binary arithmetic operation.
+
+    Attributes:
+        op: The operator: + - * // %, or C's truncating c/ and c% (from cfront.py).
+        left: The left operand.
+        right: The right operand.
+    """
     op: str  # + - * // %   (plus c/ c% — C truncating div/rem, emitted by cfront.py)
     left: Expr
     right: Expr
@@ -58,12 +76,25 @@ class BinOp:
 
 @dataclass(frozen=True)
 class UnaryOp:
+    """A unary operation.
+
+    Attributes:
+        op: "-" or "not".
+        operand: The operand.
+    """
     op: str  # - | not
     operand: Expr
 
 
 @dataclass(frozen=True)
 class Compare:
+    """A single comparison; chains are split into ``and``-ed pairs.
+
+    Attributes:
+        op: The operator: < <= > >= == !=.
+        left: The left operand.
+        right: The right operand.
+    """
     op: str  # < <= > >= == !=
     left: Expr
     right: Expr
@@ -71,12 +102,25 @@ class Compare:
 
 @dataclass(frozen=True)
 class BoolOp:
+    """An ``and`` or ``or`` over two or more operands.
+
+    Attributes:
+        op: "and" or "or".
+        values: The operands.
+    """
     op: str  # and | or
     values: tuple[Expr, ...]
 
 
 @dataclass(frozen=True)
 class IfExp:
+    """A conditional expression, ``body if test else orelse``.
+
+    Attributes:
+        test: The condition.
+        body: The value when it holds.
+        orelse: The value otherwise.
+    """
     test: Expr
     body: Expr
     orelse: Expr
@@ -84,14 +128,23 @@ class IfExp:
 
 @dataclass(frozen=True)
 class Len:
-    """`len(<value>)` — the length of a list."""
+    """`len(<value>)` — the length of a list.
+
+    Attributes:
+        value: The list.
+    """
 
     value: Expr
 
 
 @dataclass(frozen=True)
 class Subscript:
-    """`<value>[<index>]` — read an element of a list."""
+    """`<value>[<index>]` — read an element of a list.
+
+    Attributes:
+        value: The list.
+        index: The index.
+    """
 
     value: Expr
     index: Expr
@@ -99,14 +152,22 @@ class Subscript:
 
 @dataclass(frozen=True)
 class ListLit:
-    """A list literal `[e0, e1, ...]` (including the empty list `[]`)."""
+    """A list literal `[e0, e1, ...]` (including the empty list `[]`).
+
+    Attributes:
+        elements: The elements.
+    """
 
     elements: tuple[Expr, ...]
 
 
 @dataclass(frozen=True)
 class StrLit:
-    """A string literal `"..."` — modeled as a bounded sequence of code points."""
+    """A string literal `"..."` — modeled as a bounded sequence of code points.
+
+    Attributes:
+        value: The string.
+    """
 
     value: str
 
@@ -118,17 +179,35 @@ Expr = Name | Const | BinOp | UnaryOp | Compare | BoolOp | IfExp | Len | Subscri
 
 @dataclass(frozen=True)
 class Return:
+    """A ``return`` statement.
+
+    Attributes:
+        value: The returned expression.
+    """
     value: Expr
 
 
 @dataclass(frozen=True)
 class Assign:
+    """An assignment to a variable.
+
+    Attributes:
+        target: The variable.
+        value: The assigned expression.
+    """
     target: str
     value: Expr
 
 
 @dataclass(frozen=True)
 class If:
+    """An ``if`` statement, with its ``else`` branch (empty when there is none).
+
+    Attributes:
+        test: The condition.
+        body: The statements when it holds.
+        orelse: The statements otherwise.
+    """
     test: Expr
     body: tuple[Stmt, ...]
     orelse: tuple[Stmt, ...]
@@ -141,6 +220,12 @@ class For:
     `range(stop)` is normalized to start = literal 0. The loop is unrolled to
     `--bound` iterations (symbolic) / capped at `--bound` (concrete); inputs
     that would drive more iterations are out of scope for the verdict.
+
+    Attributes:
+        var: The loop variable.
+        start: The first value.
+        stop: The exclusive end.
+        body: The loop's statements.
     """
 
     var: str
@@ -155,6 +240,11 @@ class ForEach:
 
     List inputs are bounded to length `--bound`, so iterating one is always
     within the unroll bound by construction.
+
+    Attributes:
+        var: The loop variable.
+        iterable: The list (or string) iterated over.
+        body: The loop's statements.
     """
 
     var: str
@@ -177,13 +267,24 @@ Stmt = Return | Assign | If | For | ForEach | Break | Continue
 
 @dataclass(frozen=True)
 class Param:
+    """A typed function parameter.
+
+    Attributes:
+        name: The parameter's name.
+        type_name: "int", "bool", "str" or "list[int]".
+    """
     name: str
     type_name: str  # "int" | "bool" | "str" | "list[int]"
 
 
 @dataclass(frozen=True)
 class Precondition:
-    """An input precondition declared via a leading `assume(<expr>)` statement."""
+    """An input precondition declared via a leading `assume(<expr>)` statement.
+
+    Attributes:
+        expr: The condition.
+        text: Its source, for messages.
+    """
 
     expr: Expr
     text: str  # source form, for verdict notes
@@ -191,6 +292,15 @@ class Precondition:
 
 @dataclass
 class Function:
+    """A function in the IR: its signature, its body and its preconditions.
+
+    Attributes:
+        name: The function's name.
+        params: Its parameters.
+        return_type: Its return type: "int", "bool", "str" or "list[int]".
+        body: Its statements.
+        preconditions: Its leading ``assume(...)`` conditions.
+    """
     name: str
     params: list[Param]
     return_type: str
@@ -220,9 +330,17 @@ _CMPOPS: dict[type, str] = {
 def parse_function(source: str, name: str) -> Function:
     """Parse `source` and return the IR `Function` named `name`.
 
+    A construct outside the v1 subset raises `UnsupportedConstruct` from the lowering.
+
+    Args:
+        source: The Python source.
+        name: The function to parse.
+
+    Returns:
+        The function's IR.
+
     Raises:
-        UnsupportedConstruct: the function uses a construct outside the v1 subset.
-        ValueError: no function named `name` is found in `source`.
+        ValueError: If no function named `name` is found in `source`.
     """
     module = ast.parse(source)
     for node in module.body:
@@ -255,7 +373,15 @@ def _lower_function(node: ast.FunctionDef) -> Function:
 
 
 def _check_loop_control(stmts: tuple[Stmt, ...], in_loop: bool) -> None:
-    """`break`/`continue` are only legal inside a loop."""
+    """`break`/`continue` are only legal inside a loop.
+
+    Args:
+        stmts: The statements to check, recursively.
+        in_loop: Whether they are inside a loop.
+
+    Raises:
+        UnsupportedConstruct: If a ``break`` or ``continue`` is outside a loop.
+    """
     for stmt in stmts:
         if isinstance(stmt, (Break, Continue)) and not in_loop:
             raise UnsupportedConstruct(f"{type(stmt).__name__.lower()} outside a loop")
@@ -276,7 +402,17 @@ def _is_assume_call(node: ast.stmt) -> bool:
 
 
 def _extract_preconditions(stmts: list[ast.stmt]) -> tuple[tuple[Precondition, ...], list[ast.stmt]]:
-    """Peel leading `assume(<expr>)` statements off the body into preconditions."""
+    """Peel leading `assume(<expr>)` statements off the body into preconditions.
+
+    Args:
+        stmts: The function's body.
+
+    Returns:
+        The preconditions, and the rest of the body.
+
+    Raises:
+        UnsupportedConstruct: If an ``assume`` takes anything but one argument.
+    """
     preconds: list[Precondition] = []
     i = 0
     while i < len(stmts) and _is_assume_call(stmts[i]):
@@ -291,7 +427,14 @@ def _extract_preconditions(stmts: list[ast.stmt]) -> tuple[tuple[Precondition, .
 
 
 def parse_condition(source: str) -> Precondition:
-    """Parse a single boolean expression (e.g. a CLI `--assume` string)."""
+    """Parse a single boolean expression (e.g. a CLI `--assume` string).
+
+    Args:
+        source: The expression.
+
+    Returns:
+        The precondition.
+    """
     tree = ast.parse(source, mode="eval")
     return Precondition(_lower_expr(tree.body), source.strip())
 
@@ -450,7 +593,17 @@ def _lower_expr(node: ast.expr) -> Expr:
 
 
 def _lower_compare(node: ast.Compare) -> Expr:
-    """Lower a comparison, desugaring chained `a < b < c` to `(a < b) and (b < c)`."""
+    """Lower a comparison, desugaring chained `a < b < c` to `(a < b) and (b < c)`.
+
+    Args:
+        node: The comparison.
+
+    Returns:
+        The IR expression.
+
+    Raises:
+        UnsupportedConstruct: If an operator is outside the supported set.
+    """
     operands = [node.left, *node.comparators]
     parts: list[Expr] = []
     for i, op_node in enumerate(node.ops):

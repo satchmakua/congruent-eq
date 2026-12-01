@@ -10,7 +10,14 @@ from congruent.equiv import Status, Verdict
 
 
 def format_verdict(verdict: Verdict) -> str:
-    """Render a `Verdict` as a multi-line console string."""
+    """Render a `Verdict` as a multi-line console string.
+
+    Args:
+        verdict: The verdict.
+
+    Returns:
+        The text.
+    """
     lines: list[str] = []
 
     header = verdict.status.value

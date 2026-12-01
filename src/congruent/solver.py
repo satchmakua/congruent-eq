@@ -14,6 +14,7 @@ backend can slot in behind `prove_equivalence` later (ROADMAP.md M4).
 from __future__ import annotations
 
 import time
+from typing import Any
 
 import z3
 
@@ -42,10 +43,22 @@ def prove_equivalence(
     a high-degree symbolic-coefficient polynomial, where bitvector multiplication
     blows up) degrades to an honest `UNKNOWN` rather than hanging forever.
 
-    Raises:
-        symbolic.UnsupportedForProof: a function uses something the symbolic
-            stage cannot soundly model; the caller should fall back to the
-            differential verdict rather than guess.
+    A function that uses something the symbolic stage cannot soundly model raises
+    `symbolic.UnsupportedForProof`; the caller should then fall back to the
+    differential verdict rather than guess.
+
+    Args:
+        original: The original function.
+        candidate: The rewrite.
+        bound: The loop and sequence-length bound.
+        int_width: The integer width, in bits.
+        assumptions: What the verdict assumes, carried onto it.
+        minimize: Whether to shrink a counterexample.
+        cross_check: Whether CVC5 re-decides the query.
+        timeout_ms: The cap on each Z3 check, in milliseconds; None for none.
+
+    Returns:
+        The verdict.
     """
     inputs, constraints, summary_o, summary_c = _equivalence_query(
         original, candidate, int_width, bound
@@ -119,8 +132,20 @@ def prove_equivalence(
     )
 
 
-def _equivalence_query(original, candidate, int_width, bound):
-    """Build the shared inputs, the constraint list, and both summaries."""
+def _equivalence_query(
+    original: Function, candidate: Function, int_width: int, bound: int
+) -> tuple[list[Any], list[z3.BoolRef], symbolic.Summary, symbolic.Summary]:
+    """Build the shared inputs, the constraint list, and both summaries.
+
+    Args:
+        original: The original function.
+        candidate: The rewrite.
+        int_width: The integer width, in bits.
+        bound: The loop and sequence-length bound.
+
+    Returns:
+        The inputs, the constraints, and the two functions' summaries.
+    """
     inputs, well_formed = symbolic.make_inputs(original.params, int_width, bound)
     summary_o = symbolic.summarize(original, inputs, int_width, bound)
     summary_c = symbolic.summarize(candidate, inputs, int_width, bound)
@@ -159,14 +184,29 @@ def _equivalence_query(original, candidate, int_width, bound):
     return inputs, constraints, summary_o, summary_c
 
 
-def _minimize(constraints, inputs, int_width, timeout_ms=None) -> z3.ModelRef | None:
+def _minimize(
+    constraints: list[z3.BoolRef],
+    inputs: list[Any],
+    int_width: int,
+    timeout_ms: int | None = None,
+) -> z3.ModelRef | None:
     """Shrink an (already-SAT) counterexample with a few cheap solver calls.
 
     Greedy and order-dependent, but fast and robust: first minimize each list's
     length, then pull each scalar int toward zero. Avoids `z3.Optimize`, which is
     slow over bitvectors. Locks in each gain so later steps can't undo it. A
     `timeout_ms` on each call just stops shrinking early (the best model so far is
-    still a valid counterexample)."""
+    still a valid counterexample).
+
+    Args:
+        constraints: The query's constraints.
+        inputs: The inputs to shrink.
+        int_width: The integer width, in bits.
+        timeout_ms: The cap on each solver call, in milliseconds; None for none.
+
+    Returns:
+        The smallest model found, or None if the query is no longer satisfiable.
+    """
     solver = z3.Solver()
     if timeout_ms is not None:
         solver.set("timeout", timeout_ms)
@@ -204,9 +244,28 @@ def _minimize(constraints, inputs, int_width, timeout_ms=None) -> z3.ModelRef | 
     return model
 
 
-def _scope_note(original, summary_o, summary_c, int_width, bound) -> tuple[str, bool]:
-    """The scope caveat for an EQUIVALENT verdict, plus whether it is *complete*
-    (nothing was bounded away, so `bound` is not a limitation on the result)."""
+def _scope_note(
+    original: Function,
+    summary_o: symbolic.Summary,
+    summary_c: symbolic.Summary,
+    int_width: int,
+    bound: int,
+) -> tuple[str, bool]:
+    """The scope caveat for an EQUIVALENT verdict, plus whether it is *complete*.
+
+    Complete means nothing was bounded away, so `bound` is not a limitation on the
+    result.
+
+    Args:
+        original: The original function.
+        summary_o: The original's summary.
+        summary_c: The rewrite's summary.
+        int_width: The integer width, in bits.
+        bound: The loop and sequence-length bound.
+
+    Returns:
+        The caveat, and whether the verdict is complete.
+    """
     bounded_bits = []
     seq_types = {"list[int]", "str"}
     seq_io = any(p.type_name in seq_types for p in original.params) or original.return_type in seq_types
@@ -221,8 +280,17 @@ def _scope_note(original, summary_o, summary_c, int_width, bound) -> tuple[str, 
     return f"complete: agree on all {int_width}-bit inputs (no loops to bound)", True
 
 
-def _differ(a, b, int_width: int) -> z3.ExprRef:
-    """Assertion that the two outputs disagree, coercing to a common sort."""
+def _differ(a: Any, b: Any, int_width: int) -> z3.ExprRef:
+    """Assertion that the two outputs disagree, coercing to a common sort.
+
+    Args:
+        a: One output.
+        b: The other.
+        int_width: The integer width, in bits.
+
+    Returns:
+        The assertion.
+    """
     if isinstance(a, symbolic.SymList) and isinstance(b, symbolic.SymList):
         # Differ if lengths differ, or some in-range element differs. Compare over
         # the larger static capacity so a longer computed output is fully covered.
@@ -244,13 +312,25 @@ def _differ(a, b, int_width: int) -> z3.ExprRef:
 
 def _decode_model(
     model: z3.ModelRef,
-    inputs: list,
-    params: list,
+    inputs: list[Any],
+    params: list[Any],
     summary_original: symbolic.Summary,
     summary_candidate: symbolic.Summary,
     int_width: int,
 ) -> Counterexample:
-    """Turn a satisfying model into a concrete `Counterexample`."""
+    """Turn a satisfying model into a concrete `Counterexample`.
+
+    Args:
+        model: The model.
+        inputs: The symbolic inputs.
+        params: The parameters, in order.
+        summary_original: The original's summary.
+        summary_candidate: The rewrite's summary.
+        int_width: The integer width, in bits.
+
+    Returns:
+        The counterexample.
+    """
     concrete: dict[str, object] = {}
     for param, value in zip(params, inputs):
         if isinstance(value, symbolic.SymList):
@@ -265,7 +345,16 @@ def _decode_model(
 
 
 def _decode_seq(model: z3.ModelRef, sym: symbolic.SymList, int_width: int) -> object:
-    """Decode a SymList model value: a `str` (kind char) or a `list[int]`."""
+    """Decode a SymList model value: a `str` (kind char) or a `list[int]`.
+
+    Args:
+        model: The model.
+        sym: The sequence.
+        int_width: The integer width, in bits.
+
+    Returns:
+        The value.
+    """
     length = int(_to_py(model.eval(sym.length, model_completion=True)))
     length = max(0, min(length, sym.cap))
     elements = [
@@ -278,7 +367,16 @@ def _decode_seq(model: z3.ModelRef, sym: symbolic.SymList, int_width: int) -> ob
 
 
 def _decode_output(model: z3.ModelRef, summary: symbolic.Summary, int_width: int) -> object:
-    """A function's observable result in the model: a value, a sequence, None, or a raised error."""
+    """A function's observable result in the model: a value, a sequence, None, or a raised error.
+
+    Args:
+        model: The model.
+        summary: The function's summary.
+        int_width: The integer width, in bits.
+
+    Returns:
+        The result.
+    """
     if z3.is_true(model.eval(summary.error, model_completion=True)):
         return "<raises>"
     if z3.is_true(model.eval(summary.fell_off, model_completion=True)):
@@ -289,7 +387,7 @@ def _decode_output(model: z3.ModelRef, summary: symbolic.Summary, int_width: int
     return _to_py(model.eval(out, model_completion=True))
 
 
-def _to_py(value):  # -> Any: a decoded model value (bool / signed int)
+def _to_py(value: Any) -> Any:  # a decoded model value (bool / signed int)
     if z3.is_bool(value):
         return z3.is_true(value)
     if z3.is_bv_value(value):

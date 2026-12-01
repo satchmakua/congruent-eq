@@ -24,7 +24,14 @@ from congruent.ir import Function
 
 
 class Status(str, Enum):
-    """Terminal verdict for an equivalence query."""
+    """Terminal verdict for an equivalence query.
+
+    Attributes:
+        EQUIVALENT: No diverging input exists within the bound.
+        COUNTEREXAMPLE: A concrete diverging input was found.
+        UNKNOWN: The solver timed out or gave up within the bound.
+        ERROR: A parse error, an unsupported construct, or the like.
+    """
 
     EQUIVALENT = "EQUIVALENT"          # no diverging input exists within the bound
     COUNTEREXAMPLE = "COUNTEREXAMPLE"  # a concrete diverging input was found
@@ -34,7 +41,13 @@ class Status(str, Enum):
 
 @dataclass
 class Counterexample:
-    """A concrete input on which the two functions disagree."""
+    """A concrete input on which the two functions disagree.
+
+    Attributes:
+        inputs: The input, by parameter name.
+        original_output: What the original returned (or raised).
+        candidate_output: What the rewrite returned (or raised).
+    """
 
     inputs: dict[str, object]
     original_output: object
@@ -47,6 +60,16 @@ class Verdict:
 
     Every verdict carries the `bound` it holds up to and any `assumptions`
     (e.g. the integer width) so a result is never read out of context.
+
+    Attributes:
+        status: The verdict.
+        bound: The loop and sequence-length bound it holds up to.
+        counterexample: The diverging input, for a COUNTEREXAMPLE.
+        solver_time: Seconds the solver took, when it ran.
+        stage: Which stage decided: "difftest" or "symbolic".
+        assumptions: What the verdict assumes, such as the integer width.
+        complete: Whether EQUIVALENT holds for every input at this width, not just up to
+            `bound` (no loops, no sequence I/O).
     """
 
     status: Status
