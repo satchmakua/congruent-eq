@@ -37,8 +37,9 @@ dependencies = [
 dev = [
   "pytest>=8.0",
   "hypothesis>=6.100",
-  "ruff>=0.5",
-  "mypy>=1.10",
+  "ruff>=0.17,<0.18",
+  "mypy>=2.4,<3",
+  "pydoclint>=0.12,<0.13",
 ]
 # Optional second solver for `--cross-check` (independent verdict confirmation).
 cross-check = [
@@ -73,25 +74,32 @@ line-length = 110
 src = ["src", "tests", "benchmarks"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B"]
+select = ["E", "F", "I", "UP", "B", "D"]
 ignore = [
+  "D105",   # magic methods
+  "D107",   # __init__: documented on the class
   "B905",   # zip(..., strict=): lengths are guaranteed equal by construction here
   "UP042",  # Status(str, Enum) is intentional (JSON-friendly string values)
 ]
 
 [tool.ruff.lint.per-file-ignores]
 # test fixtures and the fuzzer embed long source-string literals / IR builders
-"tests/*" = ["E501"]
-"benchmarks/*" = ["E501"]
+"tests/*" = ["E501", "D"]
+"benchmarks/*" = ["E501", "D"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
 
 [tool.mypy]
 python_version = "3.11"
 files = ["src"]
-# z3-solver, cvc5, and pycparser ship no type stubs, and the symbolic
-# interpreter is necessarily dynamic (values are bitvectors / arrays / Python
-# objects), so we type-check pragmatically rather than strictly.
+strict = true
+
+# z3-solver, cvc5, and pycparser ship no type stubs.
+[[tool.mypy.overrides]]
+# anthropic is optional (the `refine` extra) and only imported when refining.
+module = ["z3", "z3.*", "cvc5", "cvc5.*", "pycparser", "pycparser.*", "anthropic"]
 ignore_missing_imports = true
-warn_unused_ignores = true
 
 # The concrete interpreter walks runtime-typed Python values (int / bool / list /
 # str), so static typing fights it; its correctness is covered by the fuzzer and
@@ -99,3 +107,11 @@ warn_unused_ignores = true
 [[tool.mypy.overrides]]
 module = "congruent.difftest"
 ignore_errors = true
+
+[tool.pydoclint]
+style = "google"
+arg-type-hints-in-docstring = false
+check-return-types = false
+check-yield-types = false
+skip-checking-short-docstrings = false
+exclude = '\.git|\.venv|tests|benchmarks|examples'

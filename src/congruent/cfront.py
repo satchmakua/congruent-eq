@@ -22,6 +22,7 @@ Division note: C `/` and `%` truncate toward zero, so they lower to the IR's
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
 from pycparser import CParser, c_ast
 
@@ -51,7 +52,14 @@ _CMP = {"<", "<=", ">", ">=", "==", "!="}
 
 
 def _preprocess(source: str) -> str:
-    """Strip comments and preprocessor directives (pycparser wants preprocessed C)."""
+    """Strip comments and preprocessor directives (pycparser wants preprocessed C).
+
+    Args:
+        source: The C source.
+
+    Returns:
+        The source without them.
+    """
     source = re.sub(r"/\*.*?\*/", " ", source, flags=re.DOTALL)  # block comments
     source = re.sub(r"//[^\n]*", "", source)  # line comments
     source = re.sub(r"(?m)^[ \t]*#.*$", "", source)  # #include / #define / ...
@@ -59,7 +67,22 @@ def _preprocess(source: str) -> str:
 
 
 def parse_c_function(source: str, name: str) -> Function:
-    """Parse `source` (C) and return the IR `Function` named `name`."""
+    """Parse `source` (C) and return the IR `Function` named `name`.
+
+    A construct outside the supported subset raises `UnsupportedConstruct` from the
+    lowering.
+
+    Args:
+        source: The C source.
+        name: The function to parse.
+
+    Returns:
+        The function's IR.
+
+    Raises:
+        UnsupportedConstruct: If the function's signature is outside the supported subset.
+        ValueError: If no function named `name` is in `source`.
+    """
     try:
         unit = CParser().parse(_preprocess(source))
     except Exception as exc:  # noqa: BLE001 — pycparser raises bare ParseError
@@ -99,10 +122,19 @@ def _is_void(node: c_ast.Node) -> bool:
 
 
 def _reject_escaping_counter(body: tuple[ir.Stmt, ...]) -> None:
-    """A C `for` counter holds the value that FAILED the guard after the loop
+    """Reject any loop whose counter is read after or outside its body.
+
+    A C `for` counter holds the value that FAILED the guard after the loop
     (e.g. `for(i=0;i<3;i++)` leaves i==3), which our range-loop model (Python
     semantics, i==2) does not capture. So reject any loop whose counter is read
-    after/outside its body rather than mis-model it."""
+    after/outside its body rather than mis-model it.
+
+    Args:
+        body: The function's body.
+
+    Raises:
+        UnsupportedConstruct: If a loop's counter is read after it.
+    """
     for loop in _all_loops(body):
         reads_after, _ = _reads_after(body, loop)
         if loop.var in reads_after:
@@ -121,7 +153,14 @@ def _type_of(node: c_ast.Node) -> str:
 
 
 def _lower_block(node: c_ast.Node) -> tuple[ir.Stmt, ...]:
-    """Lower a Compound (or a single statement) to a tuple of IR statements."""
+    """Lower a Compound (or a single statement) to a tuple of IR statements.
+
+    Args:
+        node: The C block or statement.
+
+    Returns:
+        The IR statements.
+    """
     if node is None:
         return ()
     items = node.block_items or [] if isinstance(node, c_ast.Compound) else [node]
@@ -177,7 +216,14 @@ def _lower_stmt(node: c_ast.Node) -> ir.Stmt | None:
 
 
 def _lower_for(node: c_ast.For) -> For:
-    """Map a canonical counting loop `for (i = lo; i < hi; i++)` to ir.For."""
+    """Map a canonical counting loop `for (i = lo; i < hi; i++)` to ir.For.
+
+    Args:
+        node: The C loop.
+
+    Returns:
+        The IR loop.
+    """
     var, start = _loop_init(node.init)
     stop = _loop_cond(node.cond, var)
     _check_loop_step(node.next, var)
@@ -208,7 +254,15 @@ def _loop_cond(cond: c_ast.Node, var: str) -> ir.Expr:
 
 
 def _check_loop_step(step: c_ast.Node, var: str) -> None:
-    """Require the step to advance the counter by exactly 1."""
+    """Require the step to advance the counter by exactly 1.
+
+    Args:
+        step: The loop's step expression.
+        var: The counter.
+
+    Raises:
+        UnsupportedConstruct: If the step is anything else.
+    """
     if isinstance(step, c_ast.UnaryOp) and step.op in ("p++", "++") and _is_var(step.expr, var):
         return
     if isinstance(step, c_ast.Assignment) and _is_var(step.lvalue, var):
@@ -239,8 +293,8 @@ def _const_value(node: c_ast.Constant) -> int:
 
 # --- name analysis (for rejecting escaping C loop counters) -----------------
 
-def _all_loops(stmts) -> list:
-    loops: list = []
+def _all_loops(stmts: Sequence[ir.Stmt]) -> list[ir.For | ir.ForEach]:
+    loops: list[ir.For | ir.ForEach] = []
     for stmt in stmts:
         if isinstance(stmt, (ir.For, ir.ForEach)):
             loops.append(stmt)
@@ -250,8 +304,15 @@ def _all_loops(stmts) -> list:
     return loops
 
 
-def _reads(node) -> set[str]:
-    """Names read within an expression."""
+def _reads(node: ir.Expr) -> set[str]:
+    """Names read within an expression.
+
+    Args:
+        node: The expression.
+
+    Returns:
+        The names.
+    """
     if isinstance(node, ir.Name):
         return {node.id}
     if isinstance(node, ir.BinOp | ir.Compare):
@@ -265,8 +326,15 @@ def _reads(node) -> set[str]:
     return set()  # Const, and (C never produces) Len/Subscript/ListLit/StrLit
 
 
-def _all_reads(node) -> set[str]:
-    """Every name read anywhere within a statement (or list of statements)."""
+def _all_reads(node: ir.Stmt | tuple[ir.Stmt, ...]) -> set[str]:
+    """Every name read anywhere within a statement (or list of statements).
+
+    Args:
+        node: The statement, or a tuple of them.
+
+    Returns:
+        The names.
+    """
     if isinstance(node, tuple):
         return set().union(*(_all_reads(s) for s in node)) if node else set()
     if isinstance(node, ir.For):
@@ -280,10 +348,19 @@ def _all_reads(node) -> set[str]:
     return set()  # Break, Continue
 
 
-def _reads_after(stmts, loop) -> tuple[set[str], bool]:
-    """Names read in statements executed AFTER `loop` (flow-sensitive), plus
-    whether `loop` was found in `stmts`. A read strictly before the loop, or in a
-    branch that never reaches it, does not count."""
+def _reads_after(stmts: Sequence[ir.Stmt], loop: ir.For | ir.ForEach) -> tuple[set[str], bool]:
+    """Names read in statements executed AFTER `loop` (flow-sensitive).
+
+    Also whether `loop` was found in `stmts`. A read strictly before the loop, or in a
+    branch that never reaches it, does not count.
+
+    Args:
+        stmts: The block to search.
+        loop: The loop.
+
+    Returns:
+        The names read after the loop, and whether the loop is in the block.
+    """
     reads: set[str] = set()
     found = False
     for stmt in stmts:

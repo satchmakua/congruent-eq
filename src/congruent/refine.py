@@ -1,5 +1,6 @@
-"""Closed loop: an LLM proposes a rewrite, Congruent verifies it, and any
-counterexample is fed back for another attempt — until the rewrite is *proven*
+"""Closed loop: an LLM proposes a rewrite, Congruent verifies it, and feedback goes back.
+
+Any counterexample is fed back for another attempt — until the rewrite is *proven*
 equivalent within the bound, or the round budget runs out.
 
 This is the stretch item from ROADMAP.md M7. The LLM is pluggable via the
@@ -28,8 +29,15 @@ from congruent.ir import Function, UnsupportedConstruct, parse_function
 
 @dataclass
 class Round:
-    """One turn of the loop: the candidate proposed, the verdict, and the
-    feedback handed back to the rewriter for the next turn (None once verified)."""
+    """One turn of the loop: the candidate proposed, the verdict, and the feedback.
+
+    The feedback is handed back to the rewriter for the next turn (None once verified).
+
+    Attributes:
+        candidate_source: The candidate's source.
+        verdict: Its verdict.
+        feedback: What the rewriter is told next; None once verified.
+    """
 
     candidate_source: str
     verdict: Verdict
@@ -38,7 +46,14 @@ class Round:
 
 @dataclass
 class RewriteTask:
-    """Everything a rewriter needs to propose (or repair) a candidate."""
+    """Everything a rewriter needs to propose (or repair) a candidate.
+
+    Attributes:
+        original_source: The original function's source.
+        name: The function's name.
+        goal: What the rewrite should achieve.
+        history: The rounds so far.
+    """
 
     original_source: str
     name: str
@@ -53,7 +68,14 @@ class RewriteTask:
 
 @dataclass
 class RefineResult:
-    """The outcome of the loop."""
+    """The outcome of the loop.
+
+    Attributes:
+        status: EQUIVALENT once verified; else the last verdict's status.
+        rounds: Every round, in order.
+        final_source: The last candidate's source.
+        verified: Whether a candidate was proven EQUIVALENT within the bound.
+    """
 
     status: Status              # EQUIVALENT once verified; else the last verdict's status
     rounds: list[Round]
@@ -63,9 +85,20 @@ class RefineResult:
 
 class Rewriter(Protocol):
     """Proposes a candidate rewrite (or a repair) given the task and its history.
-    Must return the full source of a function named `task.name`."""
 
-    def __call__(self, task: RewriteTask) -> str: ...
+    Must return the full source of a function named `task.name`.
+    """
+
+    def __call__(self, task: RewriteTask) -> str:
+        """Propose the next candidate.
+
+        Args:
+            task: The task, with the rounds so far.
+
+        Returns:
+            The candidate function's full source.
+        """
+        ...
 
 
 def refine(
@@ -83,6 +116,17 @@ def refine(
     against the original. A `COUNTEREXAMPLE` (or a parse/signature `ERROR`) is
     turned into feedback for the next round; `EQUIVALENT` ends the loop with a
     proof. Returns after `max_rounds` if never verified.
+
+    Args:
+        original_source: The original function's source.
+        name: The function's name.
+        rewriter: What proposes the candidates.
+        goal: What the rewrite should achieve, for the rewriter.
+        max_rounds: The most rounds to run.
+        **check_kwargs: Passed on to `check`: the bound, the width and the rest.
+
+    Returns:
+        The outcome, with every round.
     """
     original = parse_function(original_source, name)
     rounds: list[Round] = []
@@ -100,9 +144,22 @@ def refine(
     return RefineResult(last.verdict.status, rounds, last.candidate_source, verified=False)
 
 
-def _verify(original: Function, candidate_source: str, name: str, check_kwargs: dict) -> Verdict:
-    """Parse the candidate and check it, turning a parse/signature failure into an
-    ERROR verdict (so the loop can feed the message back rather than crashing)."""
+def _verify(
+    original: Function, candidate_source: str, name: str, check_kwargs: dict[str, Any]
+) -> Verdict:
+    """Parse the candidate and check it, turning a parse/signature failure into an ERROR.
+
+    That way the loop can feed the message back rather than crash.
+
+    Args:
+        original: The original function.
+        candidate_source: The candidate's source.
+        name: The function's name.
+        check_kwargs: Passed on to `check`.
+
+    Returns:
+        The verdict.
+    """
     try:
         candidate = parse_function(candidate_source, name)
     except (UnsupportedConstruct, ValueError, SyntaxError) as exc:
@@ -111,7 +168,14 @@ def _verify(original: Function, candidate_source: str, name: str, check_kwargs: 
 
 
 def _feedback(verdict: Verdict) -> str:
-    """Turn a non-equivalent verdict into instructions the rewriter can act on."""
+    """Turn a non-equivalent verdict into instructions the rewriter can act on.
+
+    Args:
+        verdict: The verdict.
+
+    Returns:
+        The feedback.
+    """
     if verdict.status is Status.COUNTEREXAMPLE and verdict.counterexample is not None:
         cx = verdict.counterexample
         args = ", ".join(f"{k}={v!r}" for k, v in cx.inputs.items())
@@ -145,9 +209,17 @@ DEFAULT_MODEL = "claude-opus-4-8"
 
 
 class ScriptedRewriter:
-    """A deterministic, offline stand-in for an LLM: replays `attempts` in order,
-    one per round (clamped to the last). Used by the demo and tests so the loop
-    runs without a network or API key."""
+    """A deterministic, offline stand-in for an LLM: replays `attempts` in order.
+
+    One attempt per round (clamped to the last). Used by the demo and tests so the loop
+    runs without a network or API key.
+
+    Args:
+        attempts: The candidates' sources, one per round.
+
+    Raises:
+        ValueError: If there are no attempts.
+    """
 
     def __init__(self, attempts: list[str]) -> None:
         if not attempts:
@@ -155,14 +227,34 @@ class ScriptedRewriter:
         self._attempts = attempts
 
     def __call__(self, task: RewriteTask) -> str:
+        """Return this round's attempt, or the last one once they run out.
+
+        Args:
+            task: The task, whose history counts the rounds.
+
+        Returns:
+            The attempt's source.
+        """
         return self._attempts[min(len(task.history), len(self._attempts) - 1)]
 
 
 class AnthropicRewriter:
-    """Calls the Anthropic API to propose and repair rewrites. Needs the optional
-    dependency (`pip install "congruent-eq[llm]"`) and a key (`ANTHROPIC_API_KEY`, or
-    an `ant auth login` profile). The counterexample feedback is threaded into the
-    prompt so the model can correct its own mistake."""
+    """Calls the Anthropic API to propose and repair rewrites.
+
+    Needs the optional dependency (`pip install "congruent-eq[llm]"`) and a key
+    (`ANTHROPIC_API_KEY`, or an `ant auth login` profile). The counterexample feedback is
+    threaded into the prompt so the model can correct its own mistake.
+
+    Args:
+        model: The Claude model.
+        max_tokens: The most tokens a reply may take.
+        client: An Anthropic client to use; one is made when omitted.
+        timeout: Seconds per request; None for the SDK's default.
+        max_retries: Retries per request; None for the SDK's default.
+
+    Raises:
+        ImportError: If no client is given and the Anthropic SDK isn't installed.
+    """
 
     def __init__(
         self,
@@ -195,6 +287,14 @@ class AnthropicRewriter:
         self._max_tokens = max_tokens
 
     def __call__(self, task: RewriteTask) -> str:
+        """Ask the model for the next candidate.
+
+        Args:
+            task: The task, with the rounds so far.
+
+        Returns:
+            The candidate function's source, pulled out of the reply.
+        """
         message = self._client.messages.create(
             model=self.model,
             max_tokens=self._max_tokens,
@@ -211,8 +311,17 @@ class AnthropicRewriter:
 
 
 def build_prompt(task: RewriteTask) -> str:
-    """The user-turn prompt: the goal, the original, and — on repair turns — the
-    previous attempt plus Congruent's counterexample feedback."""
+    """The user-turn prompt: the goal, the original, and any repair context.
+
+    On repair turns that is the previous attempt plus Congruent's counterexample
+    feedback.
+
+    Args:
+        task: The task.
+
+    Returns:
+        The prompt.
+    """
     parts = [f"Goal: {task.goal}.", "", "Original function:",
              "```python", task.original_source.strip(), "```"]
     if task.history:
@@ -234,9 +343,19 @@ _CODE_BLOCK = re.compile(r"```(?:python)?\s*\n(.*?)```", re.DOTALL)
 
 
 def extract_function_source(text: str, name: str) -> str:
-    """Pull the function source out of an LLM reply: prefer a fenced code block,
-    else fall back to the raw text (so a bare `def` still parses)."""
-    blocks = _CODE_BLOCK.findall(text)
+    """Pull the function source out of an LLM reply.
+
+    Prefer a fenced code block, else fall back to the raw text (so a bare `def` still
+    parses).
+
+    Args:
+        text: The reply.
+        name: The function's name, to choose among several blocks.
+
+    Returns:
+        The source.
+    """
+    blocks: list[str] = _CODE_BLOCK.findall(text)
     for block in blocks:
         if f"def {name}" in block:
             return block.strip()

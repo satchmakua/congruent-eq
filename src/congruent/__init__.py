@@ -29,6 +29,9 @@ def assume(condition: bool) -> None:
     A leading ``assume(<expr>)`` in a function tells Congruent to only consider
     inputs satisfying ``<expr>``. Congruent reads these statically; at runtime
     this is a no-op, so source files remain ordinary, runnable Python.
+
+    Args:
+        condition: The precondition; ignored at runtime.
     """
     return None
 
